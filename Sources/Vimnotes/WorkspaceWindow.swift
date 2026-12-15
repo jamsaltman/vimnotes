@@ -1063,7 +1063,7 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSToolbarDele
         else if mode == "n", let active, active.lines.indices.contains(active.line - active.topline),
                 active.lines[active.line - active.topline].hasPrefix("# ") { hint.stringValue = "↵  Open topic     ⌘J  Jot beside" }
         else if mode == "n" {
-            hint.stringValue = state.cards.count > 1 ? "Hold Space to navigate     ⌘↩  Focus" : "i  Write     ⌘J  Jot beside"
+            hint.stringValue = state.cards.count > 1 ? "Hold Space to navigate     ⌘↩  Focus" : "i  Edit     ⌘J  Jot beside"
         }
         else { hint.stringValue = "esc  Normal     ⌘J  Jot beside" }
         if isIndexVisible && !offline {

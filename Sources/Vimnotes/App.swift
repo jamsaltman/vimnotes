@@ -290,24 +290,25 @@ final class DeskApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     @objc private func help() {
         let alert = NSAlert()
-        alert.messageText = "Writing on your desk"
+        alert.messageText = "Using your notes"
         alert.informativeText = """
-        ⌘J    Write in the margin. Press it again to return to the same character.
+        ⌘O    Open a folder of Markdown notes.
+        ⌘D    Open today’s note. ⌘N starts a new note.
+        ⌘P    Put an existing note on the desk.
+        ⌘K    Search notes, headings and marks. ⌘2 shows open tasks.
+
+        Press i to edit a note and Esc to return to Normal mode. On a # heading, press Return to create a linked note or follow its link.
+
+        ⌘J    Capture a thought in the margin. Press it again to return.
         ⌥Return    Jump from a jot to the line it came from.
-        ⌘N    Start a page. Drag any jot out by its dot to turn it into a page.
-        ⌘P    Place a Markdown file on this desk. ⌘D opens today’s note.
-        ⌘K    Search files, headings, text and marks. ⌘2 opens your tasks.
-        ⇧⌘J    Capture a task. Space x makes or toggles a task at the cursor.
-        ⌘Return    Write in full screen. Press again to restore the desk and its previous window size.
-        Ctrl-Tab    Jump back to the last note you used. Repeat to alternate.
+        ⇧⌘J    Capture a task. Space x turns a line into a task or checks it off.
 
-        In Normal mode, hold Space and press h, j, k, or l to move between notes. Release Space to move the text cursor again. ⌥h/j/k/l and Ctrl-W then h/j/k/l also move between notes. Hold Shift too to move the note. Press i to write.
+        Hold Space and use h/j/k/l to move between notes. Add Shift to move the note itself. Ctrl-Tab switches back to the previous note.
 
-        Open the map with ⌘1 or Space Space. Use h/j/k/l to select a card and Return to open it, or type its letter label. Esc returns to your note. To mark a passage, use ma in Normal mode. Its line appears on the map, and opening the card takes you there. Inside the file, 'a jumps to the line and `a to the exact position.
-
-        Pinch or use ⌘+ / ⌘− to zoom the canvas. In a maximized note, ⌘+ / ⌘− adjust the writing font for all desks and future launches. ⌘0 restores 18 pt there, or 100% on the canvas.
-
-        Return on a # heading creates or opens its topic. ⌘W closes the current note and keeps its file. ⇧⌘W closes the desk. Use the note’s ••• menu to rename its file or move it to Trash.
+        ⌘1    Open the map. Type a note’s label to jump to it, or press Esc to go back. Set a Vim mark such as ma to feature that line on the map.
+        ⌘Return    Focus on one note in full screen. Press again to see the desk.
+        ⌘+ / ⌘−    Zoom the desk or change the full-screen text size.
+        ⌘W    Close the current view and keep its file. ⇧⌘W closes the desk.
         """
         alert.runModal()
     }
@@ -392,7 +393,7 @@ final class DeskApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         item(window, "Bring All to Front", #selector(NSApplication.arrangeInFront(_:)))
         NSApp.windowsMenu = window
         let helpMenu = menu("Help")
-        item(helpMenu, "Writing on Your Desk", #selector(help), "", self)
+        item(helpMenu, "Using Your Notes", #selector(help), "", self)
         NSApp.helpMenu = helpMenu
         NSApp.mainMenu = bar
     }

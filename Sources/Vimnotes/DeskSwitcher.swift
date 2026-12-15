@@ -22,7 +22,7 @@ final class DeskSwitcher: NSView {
     init() {
         super.init(frame: CGRect(x: 0, y: 0, width: 226, height: 32))
         wantsLayer = true
-        let tips = ["Back to writing", "Jump to a note  ⌘1", "Search notes, tasks and marks  ⌘K"]
+        let tips = ["Back to your notes", "Jump to a note  ⌘1", "Search notes, tasks and marks  ⌘K"]
         for mode in DeskMode.allCases {
             let button = NSButton(title: mode.title, target: self, action: #selector(choose(_:)))
             button.frame = CGRect(x: 2 + mode.rawValue * 74, y: 2, width: 74, height: 28)

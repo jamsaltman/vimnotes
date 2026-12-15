@@ -207,7 +207,7 @@ final class DeskCardView: NSView {
         let empty = card.snapshot.path.isEmpty && card.snapshot.totalLines == 1 &&
             card.snapshot.lines.allSatisfy(\.isEmpty)
         let editing = card.snapshot.mode.hasPrefix("i")
-        placeholder.text = editing ? "Write a thought…" : "Press i to write…"
+        placeholder.text = editing ? "Jot something down…" : "Press i to add a note…"
         placeholder.isHidden = !active || shortcut != nil || !empty
         let name = card.snapshot.title.isEmpty ? filename : card.snapshot.title
         setAccessibilityLabel(shortcut.map { "\(name), jump key \($0)" } ?? name)
@@ -616,7 +616,7 @@ private final class EmptyNoteHint: NSView {
     var font = EditorGrid.textFont {
         didSet { if font != oldValue { needsDisplay = true } }
     }
-    var text = "Write a thought…" {
+    var text = "Jot something down…" {
         didSet { if text != oldValue { needsDisplay = true } }
     }
     override var isFlipped: Bool { true }
