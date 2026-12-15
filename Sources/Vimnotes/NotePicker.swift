@@ -36,7 +36,7 @@ final class NotePicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
         scroll.documentView = table
-        let place = NSButton(title: "Place on Desk", target: self, action: #selector(choose))
+        let place = NSButton(title: "Place on Canvas", target: self, action: #selector(choose))
         place.keyEquivalent = "\r"
         let cancel = NSButton(title: "Cancel", target: self, action: #selector(dismiss))
         cancel.keyEquivalent = "\u{1b}"

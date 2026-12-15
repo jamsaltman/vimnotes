@@ -4,8 +4,8 @@ import AppKit
 /// the first sheet. Overview uses a separate camera and never changes the desk.
 final class DeskCanvas: NSView {
     let editor: EditorGrid
-    var onJot: ((String) -> Void)?
-    var onTask: ((String) -> Void)?
+    var onCreate: ((CGPoint) -> Void)?
+    var onResize: ((String, CGFloat, Bool) -> Void)?
     var onFocus: ((String) -> Void)?
     var onMove: ((String, CGPoint) -> Void)?
     var onPan: ((CGPoint) -> Void)?
@@ -25,16 +25,10 @@ final class DeskCanvas: NSView {
     private static let fontChanged = Notification.Name("Vimnotes.maximizedWritingFontSizeChanged")
     private(set) var maximizedFontSize: Int
     private var viewport = CGPoint.zero
-    private var inset: CGPoint {
-        let spread = DeskCard.width + DeskCard.marginGap + DeskCard.jotWidth
-        let margin = min(112, max(28, (bounds.width - spread * state.zoom) / 2))
-        return CGPoint(x: floor(margin), y: 36)
-    }
-    private var marginHeads: [String: CGRect] = [:]
-    private var marginEnds: [String: CGFloat] = [:]
-    private var hoveredJot: String?
+    private let inset = CGPoint(x: 32, y: 30)
+    private var hoveredNote: String?
     private var highlightedPage: String?
-    private var connector: (start: CGPoint, end: CGPoint)?
+    private var connector: (start: CGPoint, end: CGPoint, horizontal: Bool)?
     private var mapZoom: CGFloat = 1
     private var showDirections = false
 
@@ -68,7 +62,7 @@ final class DeskCanvas: NSView {
         NotificationCenter.default.addObserver(self, selector: #selector(fontPreferenceChanged),
                                                name: Self.fontChanged, object: nil)
         setAccessibilityRole(.group)
-        setAccessibilityLabel("Note desk")
+        setAccessibilityLabel("Notes canvas")
         editor.onKeyboardCursor = { [weak self] cell in self?.revealCaret(cell) }
     }
 
@@ -82,7 +76,7 @@ final class DeskCanvas: NSView {
         let leavingOverview = !overview && self.overview
         let focusedAnother = state.activeID != self.state.activeID
         let needsLayout = overview && (enteringOverview || !self.state.cards.elementsEqual(state.cards) {
-            $0.id == $1.id && $0.frame == $1.frame && $0.isJot == $1.isJot
+            $0.id == $1.id && $0.frame == $1.frame && $0.isCompact == $1.isCompact
         })
         self.state = state
         self.overview = overview
@@ -116,7 +110,7 @@ final class DeskCanvas: NSView {
         }
     }
 
-    private static let zoomStops: [CGFloat] = [0.5, 0.67, 0.8, 1, 1.25, 1.5, 1.75, 2, 2.5]
+    private static let zoomStops: [CGFloat] = [0.05, 0.10, 0.15, 0.25, 0.33, 0.5, 0.67, 0.8, 1, 1.25, 1.5, 1.75, 2, 2.5]
     var displayZoom: CGFloat { overview ? mapZoom : state.zoom }
     var canIncreaseSize: Bool {
         isAdjustingTextSize ? maximizedFontSize < Self.fontRange.upperBound : displayZoom < DeskState.zoomRange.upperBound
@@ -175,6 +169,27 @@ final class DeskCanvas: NSView {
                 y: viewport.y + (point.y - inset.y) / state.zoom)
     }
 
+    var visibleWorld: CGRect? {
+        guard !overview, !maximized, bounds.width > 32, bounds.height > 32 else { return nil }
+        let inner = bounds.insetBy(dx: 16, dy: 16)
+        return CGRect(origin: worldPoint(at: inner.origin),
+                      size: CGSize(width: inner.width / state.zoom, height: inner.height / state.zoom))
+    }
+
+    /// Fit changes only the camera. Every card stays editable at its own coordinates.
+    func fitAll() {
+        let region = state.extent
+        guard !region.isNull, !overview, !maximized, bounds.width > 72, bounds.height > 72 else { return }
+        state.zoom = min(1.5, (bounds.width - 72) / region.width, (bounds.height - 72) / region.height)
+        viewport = CGPoint(x: region.midX - (bounds.midX - inset.x) / state.zoom,
+                           y: region.midY - (bounds.midY - inset.y) / state.zoom)
+        state.viewportX = viewport.x
+        state.viewportY = viewport.y
+        displaySheets()
+        needsDisplay = true
+        onZoom?(state.zoom, viewport)
+    }
+
     private func screenRect(for world: CGRect) -> CGRect {
         CGRect(x: inset.x + (world.minX - viewport.x) * state.zoom,
                y: inset.y + (world.minY - viewport.y) * state.zoom,
@@ -182,7 +197,7 @@ final class DeskCanvas: NSView {
     }
 
     private func setZoom(_ requested: CGFloat, anchor: CGPoint? = nil) {
-        let scale = max(overview ? 0.8 : 0.5, DeskState.clampedZoom(requested))
+        let scale = max(overview ? 0.8 : DeskState.zoomRange.lowerBound, DeskState.clampedZoom(requested))
         guard scale != displayZoom else { return }
         if overview {
             mapZoom = scale
@@ -254,8 +269,6 @@ final class DeskCanvas: NSView {
 
     private func displaySheets() {
         var visibleIDs = Set<String>()
-        var headers: [String: CGRect] = [:]
-        var ends: [String: CGFloat] = [:]
         let expandedBounds = bounds.insetBy(dx: -16, dy: -16)
         let selectedID = overview ? overviewSelectionID : state.activeID
         var directions: [String: String] = [:]
@@ -275,12 +288,6 @@ final class DeskCanvas: NSView {
                 rect = bounds
             } else {
                 rect = screenRect(for: card.frame)
-                if let owner = card.marginID {
-                    let head = CGRect(x: rect.minX, y: rect.minY - DeskCard.marginHeader * state.zoom,
-                                      width: rect.width, height: DeskCard.marginHeader * state.zoom)
-                    if head.minY < (headers[owner]?.minY ?? .infinity) { headers[owner] = head }
-                    ends[owner] = max(ends[owner] ?? -.infinity, rect.minY + 21 * state.zoom)
-                }
             }
             let current = sheets[card.id]
             guard isFocus || expandedBounds.intersects(rect) || current?.isBeingDragged == true else { continue }
@@ -293,10 +300,11 @@ final class DeskCanvas: NSView {
                 let id = card.id
                 sheet.onHover = { [weak self] entered in
                     guard let self else { return }
-                    if entered { hoveredJot = id }
-                    else if hoveredJot == id { hoveredJot = nil }
+                    if entered { hoveredNote = id }
+                    else if hoveredNote == id { hoveredNote = nil }
                     updateSourceHighlight()
                 }
+                sheet.onResize = { [weak self] width, done in self?.onResize?(id, width, done) }
                 sheet.onSelect = { [weak self] in self?.onFocus?(id) }
                 sheet.onNoteAction = { [weak self] action in self?.onNoteAction?(id, action) }
                 sheet.onDragEnd = { [weak self] point in
@@ -318,18 +326,12 @@ final class DeskCanvas: NSView {
             let live = isFocus && !overview
             if live {
                 let pointSize = isAdjustingTextSize ? CGFloat(maximizedFontSize) : EditorGrid.textFont.pointSize
-                sheet.install(editor, expanded: isAdjustingTextSize, textSize: pointSize, jot: card.isJot, cover: card.coverInset)
+                sheet.install(editor, expanded: isAdjustingTextSize, textSize: pointSize, jot: card.isCompact, cover: card.coverInset)
             }
             sheet.spatialKey = directions[card.id]
             sheet.configure(card: card, active: isFocus, shortcut: overview ? overviewKeys[card.id] : nil,
                             font: live ? editor.activeFont : EditorGrid.textFont,
                             cellSize: live ? editor.cellSize : EditorGrid.baseCellSize, expanded: isAdjustingTextSize)
-        }
-        if headers != marginHeads || ends != marginEnds {
-            marginHeads = headers
-            marginEnds = ends
-            window?.invalidateCursorRects(for: self)
-            needsDisplay = true
         }
         for (id, view) in sheets where !visibleIDs.contains(id) {
             view.removeFromSuperview()
@@ -342,14 +344,19 @@ final class DeskCanvas: NSView {
     }
 
     private func updateSourceHighlight() {
-        let selected = hoveredJot.flatMap { sheets[$0] == nil ? nil : $0 } ?? state.activeID
+        let selected = hoveredNote.flatMap { sheets[$0] == nil ? nil : $0 } ?? state.activeID
         let target = selected.flatMap { sheets[$0] }
         let source = target?.card.source
-        let page = source.flatMap { sheets[$0.id] }
+        let page = source.flatMap { origin -> DeskCardView? in
+            if let sheet = sheets[origin.id], origin.path.isEmpty || sheet.card.snapshot.path == origin.path {
+                return sheet
+            }
+            guard !origin.path.isEmpty else { return nil }
+            return sheets.values.first { $0.id != selected && $0.card.snapshot.path == origin.path }
+        }
         let previous = connector
         connector = nil
-        let linked = !overview && !maximized && target?.card.isJot == true &&
-            (source?.path.isEmpty == true || page?.card.snapshot.path == source?.path)
+        let linked = !overview && !maximized && page != nil
         if highlightedPage != page?.id || !linked {
             highlightedPage.flatMap { sheets[$0] }?.highlight(nil)
             highlightedPage = nil
@@ -358,9 +365,20 @@ final class DeskCanvas: NSView {
             highlightedPage = page.id
             page.highlight(source)
             if let start = page.sourceCenter {
-                let a = page.convert(start, to: self)
-                let b = target.convert(CGPoint(x: 11, y: 21), to: self)
-                if b.x > a.x, bounds.contains(a), bounds.contains(b) { connector = (a, b) }
+                var a = page.convert(start, to: self)
+                let card = target.frame
+                let parent = page.frame
+                var b = CGPoint(x: card.minX, y: card.minY + 24 * state.zoom)
+                let horizontal = card.maxX <= parent.minX || card.minX >= parent.maxX
+                if card.maxX <= parent.minX {
+                    a.x = parent.minX
+                    b.x = card.maxX
+                } else if card.minX < parent.maxX {
+                    let below = card.midY > parent.midY
+                    a = CGPoint(x: parent.midX, y: below ? parent.maxY : parent.minY)
+                    b = CGPoint(x: card.midX, y: below ? card.minY : card.maxY)
+                }
+                if !parent.intersects(card), bounds.contains(a), bounds.contains(b) { connector = (a, b, horizontal) }
             }
         }
         if previous?.start != connector?.start || previous?.end != connector?.end { needsDisplay = true }
@@ -454,9 +472,9 @@ final class DeskCanvas: NSView {
         var placed: [CGRect] = []
         var area = CGRect.null
         for card in ordered {
-            let minimum = card.isJot ? 254.0 : 286.0
+            let minimum = card.isCompact ? 254.0 : 286.0
             let width = min(usable.width, max(minimum, card.frame.width * scale) * mapZoom)
-            let height = (card.isJot ? 76 : min(216, max(146, card.frame.height * scale))) * mapZoom
+            let height = (card.isCompact ? 76 : min(216, max(146, card.frame.height * scale))) * mapZoom
             let x = min(usable.width - width, (card.x - region.minX) * scale * mapZoom)
             var box = CGRect(x: x, y: (card.y - region.minY) * scale * mapZoom, width: width, height: height)
             // Keep adjacent lanes intact as long as they both fit.
@@ -617,21 +635,13 @@ final class DeskCanvas: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let local = convert(event.locationInWindow, from: nil)
-        if let (owner, header) = marginHeads.first(where: { $0.value.contains(local) }) {
-            let right = (header.maxX - local.x) / state.zoom
-            if right <= 77 { onJot?(owner); return }
-            if right <= 150 { onTask?(owner); return }
+        if event.clickCount == 2, !overview, !maximized {
+            dragAnchor = nil
+            onCreate?(worldPoint(at: local))
+            return
         }
         dragAnchor = local
         initialViewport = viewport
-    }
-
-    override func resetCursorRects() {
-        super.resetCursorRects()
-        for rect in marginHeads.values {
-            addCursorRect(CGRect(x: rect.maxX - 150 * state.zoom, y: rect.minY, width: 150 * state.zoom,
-                                 height: rect.height), cursor: .pointingHand)
-        }
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -646,32 +656,30 @@ final class DeskCanvas: NSView {
     override func draw(_ dirtyRect: NSRect) {
         (isAdjustingTextSize ? DeskInk.paper : DeskInk.desk).setFill()
         dirtyRect.fill()
-        for (owner, rect) in marginHeads {
-            let zoom = state.zoom
-            let first = rect.maxY + 21 * zoom
-            if let last = marginEnds[owner], last > first {
-                DeskInk.line.setFill()
-                CGRect(x: rect.minX + 10.65 * zoom, y: first, width: 0.7 * zoom, height: last - first).fill()
+        if !overview && !maximized {
+            // Thin out the grid when zooming out so the number of dots is bounded by the window.
+            var step = state.zoom * 24
+            while step < 17 { step *= 2 }
+            let origin = screenRect(for: .zero).origin
+            let x0 = origin.x + floor((dirtyRect.minX - origin.x) / step) * step
+            let y0 = origin.y + floor((dirtyRect.minY - origin.y) / step) * step
+            DeskInk.quiet.withAlphaComponent(0.19).setFill()
+            var dots: [CGRect] = []
+            for x in stride(from: x0, through: dirtyRect.maxX, by: step) {
+                for y in stride(from: y0, through: dirtyRect.maxY, by: step) {
+                    dots.append(CGRect(x: x.rounded(), y: y.rounded(), width: 1.25, height: 1.25))
+                }
             }
-            guard rect.intersects(dirtyRect) else { continue }
-            let title = CGRect(x: rect.minX + 4 * zoom, y: rect.minY + 12 * zoom,
-                               width: rect.width * 0.50, height: 28 * zoom)
-            drawLabel("Margin", in: title, font: pageTypeface(20 * zoom), color: DeskInk.ink)
-            let y = rect.minY + 19 * zoom
-            drawSymbol("checkmark.square", in: CGRect(x: rect.maxX - 139 * zoom, y: y + zoom,
-                       width: 12 * zoom, height: 12 * zoom), color: DeskInk.quiet)
-            let font = NSFont.systemFont(ofSize: 11.5 * zoom, weight: .medium)
-            drawLabel("Task", in: CGRect(x: rect.maxX - 122 * zoom, y: y,
-                       width: 33 * zoom, height: 17 * zoom), font: font, color: DeskInk.quiet)
-            drawLabel("+  Jot   ⌘J", in: CGRect(x: rect.maxX - 77 * zoom, y: y, width: 71 * zoom, height: 17 * zoom),
-                      font: font, color: DeskInk.accent, alignment: .right)
+            NSGraphicsContext.current?.cgContext.fill(dots)
         }
-        if let (start, end) = connector {
+        if let (start, end, horizontal) = connector {
             let path = NSBezierPath()
-            let bend = min((end.x - start.x) * 0.65, 72 * state.zoom)
+            let dx = end.x - start.x, dy = end.y - start.y
+            let bendX: CGFloat = horizontal ? dx * 0.5 : 0
+            let bendY: CGFloat = horizontal ? 0 : dy * 0.5
             path.move(to: start)
-            path.curve(to: end, controlPoint1: CGPoint(x: start.x + bend, y: start.y),
-                       controlPoint2: CGPoint(x: end.x - bend, y: end.y))
+            path.curve(to: end, controlPoint1: CGPoint(x: start.x + bendX, y: start.y + bendY),
+                       controlPoint2: CGPoint(x: end.x - bendX, y: end.y - bendY))
             path.lineWidth = 1
             DeskInk.accent.withAlphaComponent(0.65).setStroke()
             path.stroke()

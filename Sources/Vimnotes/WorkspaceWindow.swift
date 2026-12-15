@@ -40,6 +40,7 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSToolbarDele
     private let countLabel = NSTextField(labelWithString: "")
     private lazy var previousButton = control("chevron.left", "Previous Note  ⌘[", #selector(previousNote))
     private lazy var nextButton = control("chevron.right", "Next Note  ⌘]", #selector(nextNote))
+    private lazy var fitButton = control("viewfinder", "Fit Canvas  ⌘9", #selector(fitCanvas))
     private lazy var smallerButton = control("minus", "Zoom Out  ⌘−", #selector(zoomOut))
     private lazy var largerButton = control("plus", "Zoom In  ⌘+", #selector(zoomIn))
     private lazy var zoomLevel: NSButton = {
@@ -76,11 +77,6 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSToolbarDele
             state.activeID = state.cards.first?.id
         }
         let usable = NSScreen.main?.visibleFrame.size ?? NSSize(width: 1360, height: 800)
-        if !store.hasSavedDesk || (root == ExampleDesk.folder && state.viewportX == 0 && state.viewportY == 0) {
-            let spread = DeskCard.width + DeskCard.marginGap + DeskCard.jotWidth
-            let fit = (min(1320, usable.width * 0.94) - 62) / spread
-            if state.zoom == DeskState.defaultZoom && fit < state.zoom { state.zoom = max(0.9, fit) }
-        }
         let window = DeskWindow(contentRect: NSRect(x: 0, y: 0, width: min(1320, usable.width * 0.94),
                                                  height: min(820, usable.height * 0.89)),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -107,6 +103,11 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSToolbarDele
         wireEvents()
         window.makeFirstResponder(editor)
         render()
+        if state.fitOnOpen == true {
+            window.contentView?.layoutSubtreeIfNeeded()
+            state.fitOnOpen = nil
+            canvas.fitAll()
+        }
         benchmark?.attach(grid: editor)
         appearanceObservation = window.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
             DispatchQueue.main.async { self?.updatePalette() }
@@ -135,7 +136,7 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSToolbarDele
         let root = NSView()
         let navigation = NSStackView(views: [previousButton, countLabel, nextButton])
         navigation.spacing = 2
-        let magnification = NSStackView(views: [smallerButton, zoomLevel, largerButton])
+        let magnification = NSStackView(views: [fitButton, smallerButton, zoomLevel, largerButton])
         magnification.spacing = 0
         let footer = NSView()
         reconnect.bezelStyle = .accessoryBarAction
@@ -236,21 +237,20 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSToolbarDele
         indexView.onToggle = { [weak self] hit in
             self?.changeTask(id: hit.document.id, path: hit.document.path, row: hit.row, text: hit.source)
         }
-        canvas.onJot = { [weak self] owner in
-            self?.whenFocused { [weak self] in
-                guard let self else { return }
-                if state.jotReturnID != nil { jot() }
-                else { beginJot(beside: owner) }
+        canvas.onCreate = { [weak self] point in self?.newNote(at: point) }
+        canvas.onResize = { [weak self] id, width, finished in
+            guard let self else { return }
+            state.resize(id: id, width: width)
+            canvas.update(state: state, overview: overview, maximized: maximized)
+            if finished {
+                updatePreviewWidth(id)
+                saveSoon()
             }
-        }
-        canvas.onTask = { [weak self] owner in
-            self?.whenFocused { [weak self] in self?.beginJot(beside: owner, task: true) }
         }
         canvas.onOverviewExit = { [weak self] in self?.setOverview(false) }
         canvas.onMove = { [weak self] id, point in
             guard let self else { return }
             state.move(id: id, to: point)
-            updatePreviewWidth(id)
             render()
             saveSoon()
         }
@@ -313,7 +313,7 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSToolbarDele
             guard let self else { return }
             if case .failure(let error) = result { engine.stop(); editorStopped(error.localizedDescription); return }
             ready = true
-            let cardTextWidth = DeskCard.width - 2 * DeskCardView.horizontalTextInset
+            let cardTextWidth = DeskCard.regularWidth - 2 * DeskCardView.horizontalTextInset
             engine.lua("local width, folder = ...; Desk.setPreviewWidth(width); Desk.enableRecovery(folder)",
                        [Int(cardTextWidth / EditorGrid.baseCellSize.width), store.draftDirectory.path])
             updatePalette()
@@ -369,6 +369,7 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSToolbarDele
         let multiple = state.cards.count > 1
         previousButton.isEnabled = multiple && ready
         nextButton.isEnabled = multiple && ready
+        fitButton.isHidden = isIndexVisible || maximized || overview
         smallerButton.isEnabled = canvas.canDecreaseSize
         largerButton.isEnabled = canvas.canIncreaseSize
         zoomLevel.isEnabled = canvas.canResetSize
@@ -462,6 +463,7 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSToolbarDele
                           target: [String: Any] = [:],
                           onFailure: ((Error) -> Void)? = nil, completion: (() -> Void)? = nil) {
         guard ready, let card = state.cards.first(where: { $0.id == id }) else { return }
+        let anchorID = state.activeID
         let startingOverviewGeneration = overviewGeneration
         changingFocus = true
         engine.luaIfUnblocked("return Desk.focus(...)", [id, card.snapshot.path, card.snapshot.restore, insert, normalFocus, jumpToMark, previewWidth(for: card), target]) { [weak self] result in
@@ -480,6 +482,9 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSToolbarDele
                 // Keep a newer overview open so its first label reaches the map.
                 if overviewGeneration == startingOverviewGeneration { overview = false }
                 if let payload = raw as? [String: Any] { state.apply(DeskSnapshot(payload: payload)) }
+                if newCard, !card.snapshot.path.isEmpty, let anchorID {
+                    state.placeLoadedFile(id, beside: anchorID, visible: canvas.visibleWorld)
+                }
                 let previousSize = editor.bounds.size
                 render()
                 if editor.bounds.size != previousSize {
@@ -527,7 +532,7 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSToolbarDele
         }
     }
 
-    private var expandTitle: String { maximized && !overview ? "Return to Desk" : "Maximize Note" }
+    private var expandTitle: String { maximized && !overview ? "Return to Canvas" : "Maximize Note" }
 
     func handleDirectionalShortcut(_ direction: String) -> Bool {
         guard ready, window?.attachedSheet == nil else { return false }
@@ -608,6 +613,7 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSToolbarDele
 
     @objc func nextNote() { cycle(1) }
     @objc func previousNote() { cycle(-1) }
+    @objc func fitCanvas() { canvas.fitAll() }
     @objc func zoomIn() { canvas.zoomIn() }
     @objc func zoomOut() { canvas.zoomOut() }
     @objc func actualSize() { canvas.resetZoom() }
@@ -628,7 +634,7 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSToolbarDele
                 switch action {
                 case .rename: self.renameNote()
                 case .trash: self.trashNote()
-                case .page: self.promoteJot()
+                case .toggleTitle: self.toggleNoteTitle()
                 case .chooseCover: self.chooseCover()
                 case .removeCover: self.setCover(nil, on: id)
                 case .source, .toggleTask, .close: break
@@ -660,10 +666,8 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSToolbarDele
 
     private func beginJot(beside page: String, task: Bool = false) {
         let origin = state.activeID
-        let anchor = state.cards.contains(where: { $0.id == page }) ? page :
-            (state.cards.first(where: { $0.marginID == page })?.id ?? page)
-        let id = state.addJot(beside: anchor)
-        activate(id, insert: true, include: anchor, returnID: origin, newCard: true, target: ["task": task, "jot": true])
+        let id = state.add(beside: page, visible: canvas.visibleWorld, quick: true)
+        activate(id, insert: true, include: page, returnID: origin, newCard: true, target: ["task": task, "jot": true])
     }
 
     @objc func jumpToSource() {
@@ -679,23 +683,25 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSToolbarDele
                 showError("The original draft is no longer open.")
                 return
             }
-            let page = existing?.id ?? state.addPage(path: origin.path)
+            let page = existing?.id ?? state.add(path: origin.path, visible: canvas.visibleWorld)
             activate(page, newCard: existing == nil, normalFocus: true,
                      target: ["row": origin.row, "column": origin.column, "jotID": id, "quote": origin.quote])
         }
     }
 
-    @objc func newPage() {
+    @objc func newPage() { newNote(at: nil) }
+
+    private func newNote(at point: CGPoint?) {
         if isIndexVisible { closeIndex() }
         whenFocused { [weak self] in
             guard let self else { return }
-            let id = state.addPage()
+            let id = state.add(at: point, visible: canvas.visibleWorld)
             activate(id, insert: true, newCard: true)
         }
     }
 
     private func previewWidth(for card: DeskCard) -> Int {
-        let padding = card.isJot ? DeskCardView.jotPadding : 2 * DeskCardView.horizontalTextInset
+        let padding = card.isCompact ? DeskCardView.jotPadding : 2 * DeskCardView.horizontalTextInset
         return Int((card.frame.width - padding) / EditorGrid.baseCellSize.width)
     }
 
@@ -704,11 +710,12 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSToolbarDele
         engine.lua("Desk.previewColumns(...)", [id, previewWidth(for: card)])
     }
 
-    @objc func promoteJot() {
-        guard let id = state.activeID, state.cards.first(where: { $0.id == id })?.isJot == true else { return }
-        state.makePage(id)
+    @objc func toggleNoteTitle() {
+        guard let id = state.activeID, let index = state.cards.firstIndex(where: { $0.id == id }),
+              state.cards[index].cover == nil else { return }
+        state.cards[index].hidesTitle = !state.cards[index].isCompact
         updatePreviewWidth(id)
-        setOverview(false)
+        render()
         canvas.reveal(id: id)
         saveSoon()
     }
@@ -718,13 +725,7 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSToolbarDele
         let delta: CGFloat = 32
         let dx: CGFloat = direction == "l" ? delta : direction == "h" ? -delta : 0
         let dy: CGFloat = direction == "j" ? delta : direction == "k" ? -delta : 0
-        if card.isJot && dy != 0 {
-            state.reorderJot(card.id, down: dy > 0)
-        } else {
-            let x = card.x + (card.isJot ? (dx > 0 ? DeskCard.jotWidth : -DeskCard.width) : 0)
-            state.move(id: card.id, to: CGPoint(x: x + dx, y: card.y + dy))
-            if card.isJot { updatePreviewWidth(card.id) }
-        }
+        state.move(id: card.id, to: CGPoint(x: card.x + dx, y: card.y + dy))
         render()
         canvas.reveal(id: card.id)
         saveSoon()
@@ -830,7 +831,7 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSToolbarDele
             case .success(let raw):
                 if let payload = raw as? [String: Any] { applySnapshot(payload) }
                 guard let snapshot = state.cards.first(where: { $0.id == card.id })?.snapshot, !snapshot.path.isEmpty else { return }
-                let newID = state.addPage(path: snapshot.path, beside: card.id)
+                let newID = state.add(path: snapshot.path, beside: card.id, visible: canvas.visibleWorld)
                 var copy = snapshot
                 copy.id = newID
                 state.apply(copy)
@@ -852,7 +853,7 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSToolbarDele
         whenFocused { [weak self] in
             guard let self else { return }
             let existing = state.cards.first(where: { $0.snapshot.path == path })
-            let id = existing?.id ?? state.addPage(path: path, beside: state.activeID)
+            let id = existing?.id ?? state.add(path: path, beside: state.activeID, visible: canvas.visibleWorld)
             activate(id, newCard: existing == nil, normalFocus: !newlyCreated)
         }
     }
@@ -931,7 +932,7 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSToolbarDele
                 !doc.path.isEmpty && $0.snapshot.path == doc.path
             }
             guard existing != nil || !doc.path.isEmpty else { return }
-            let id = existing?.id ?? state.addPage(path: doc.path, beside: state.activeID)
+            let id = existing?.id ?? state.add(path: doc.path, beside: state.activeID, visible: canvas.visibleWorld)
             let destination = hit.row == 0 ? [:] : ["row": hit.row, "column": hit.byteColumn]
             activate(id, newCard: existing == nil, normalFocus: true, target: destination)
         }
@@ -983,7 +984,7 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSToolbarDele
                 changingFocus = false
                 if case .success(let raw) = result, let data = raw as? [String: Any], let path = data["path"] as? String {
                     let existing = state.cards.first(where: { $0.snapshot.path == path })
-                    let id = existing?.id ?? state.addPage(path: path)
+                    let id = existing?.id ?? state.add(path: path, visible: canvas.visibleWorld)
                     let created = data["created"] as? Bool == true
                     activate(id, insert: created, newCard: existing == nil, normalFocus: !created)
                 } else {
@@ -997,10 +998,10 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSToolbarDele
     @objc func chooseCover() {
         guard let window, let id = state.activeID else { return }
         let panel = NSOpenPanel()
-        panel.title = "Choose a page cover"
+        panel.title = "Choose a note cover"
         panel.allowedContentTypes = [.image]
         panel.prompt = "Set Cover"
-        panel.message = "Keep the original image on this Mac. The cover is local to this desk."
+        panel.message = "Keep the original image on this Mac. The cover is local to this canvas."
         panel.beginSheetModal(for: window) { [weak self] response in
             guard response == .OK, let url = panel.url else { return }
             Task { @MainActor in
@@ -1016,6 +1017,7 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSToolbarDele
 
     private func setCover(_ key: String?, on id: String) {
         state.setCover(key, on: id)
+        updatePreviewWidth(id)
         render()
         if state.activeID == id { canvas.reveal(id: id) }
         saveSoon()
@@ -1054,18 +1056,18 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSToolbarDele
             mode == "i" ? "Insert" : mode == "R" ? "Replace" :
             ["v", "V", "\u{16}"].contains(mode) ? "Visual" : mode == "c" ? "Command" : "Normal"
         if overview { hint.stringValue = "Type a letter to jump    ·    hjkl  Move    ·    Esc  Back" }
-        else if state.jotReturnID != nil { hint.stringValue = "⌘J  Return to thought" }
-        else if maximized { hint.stringValue = "⌘↩  Desk     ⌃Tab  Last note" }
-        else if mode == "n", state.cards.first(where: { $0.id == state.activeID })?.isJot == true {
+        else if state.jotReturnID != nil { hint.stringValue = "⌘J  Return to previous note" }
+        else if maximized { hint.stringValue = "⌘↩  Canvas     ⌃Tab  Last note" }
+        else if mode == "n", state.cards.first(where: { $0.id == state.activeID })?.isCompact == true {
             let source = state.cards.first { $0.id == state.activeID }?.source
-            hint.stringValue = source.map { "⌥↩  Back to " + $0.label } ?? "Drag the dot to make a page     ⌘↩  Focus"
+            hint.stringValue = source.map { "⌥↩  Back to " + $0.label } ?? "Drag the edge to resize     ⌘↩  Focus"
         }
         else if mode == "n", let active, active.lines.indices.contains(active.line - active.topline),
-                active.lines[active.line - active.topline].hasPrefix("# ") { hint.stringValue = "↵  Open topic     ⌘J  Jot beside" }
+                active.lines[active.line - active.topline].hasPrefix("# ") { hint.stringValue = "↵  Open topic     ⌘J  Quick note     Double-click to add a note" }
         else if mode == "n" {
-            hint.stringValue = state.cards.count > 1 ? "Hold Space to navigate     ⌘↩  Focus" : "i  Edit     ⌘J  Jot beside"
+            hint.stringValue = state.cards.count > 1 ? "Space + hjkl  Move between notes     ⌘↩  Focus" : "i  Edit     Double-click to add a note"
         }
-        else { hint.stringValue = "esc  Normal     ⌘J  Jot beside" }
+        else { hint.stringValue = "esc  Normal     ⌘J  Quick note" }
         if isIndexVisible && !offline {
             modeLabel.stringValue = "Index"
             hint.stringValue = "↑↓  Select     ↵  Open     Tab  Browse     Esc  Back"
@@ -1176,9 +1178,12 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSToolbarDele
         switch item.action {
         case #selector(jumpToSource):
             return ready && state.cards.first(where: { $0.id == state.activeID })?.source != nil
-        case #selector(chooseCover): return ready && state.cards.first(where: { $0.id == state.activeID })?.isJot == false
-        case #selector(promoteJot):
-            return ready && state.cards.first(where: { $0.id == state.activeID })?.isJot == true
+        case #selector(fitCanvas): return !overview && !maximized && !state.cards.isEmpty
+        case #selector(chooseCover): return ready && state.activeID != nil
+        case #selector(toggleNoteTitle):
+            guard let note = state.cards.first(where: { $0.id == state.activeID }) else { return false }
+            item.title = note.isCompact ? "Show Title" : "Hide Title"
+            return ready && note.cover == nil && !overview && !maximized
         case #selector(trashNote):
             guard let note = state.cards.first(where: { $0.id == state.activeID }) else { return false }
             return ready && (!note.snapshot.path.isEmpty || note.snapshot.modified)
@@ -1201,7 +1206,7 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSToolbarDele
     }
 
     private static let toolbarButtons: [(String, String, String, Selector)] = [
-        ("jot", "Jot Beside or Return  ⌘J", "square.and.pencil", #selector(jot)),
+        ("jot", "Quick Note or Return  ⌘J", "square.and.pencil", #selector(jot)),
         ("find", "Search Workspace  ⌘K", "magnifyingglass", #selector(findInWorkspace)),
         ("today", "Today’s Note  ⌘D", "calendar", #selector(today)),
         ("expand", "Maximize Note", "arrow.up.left.and.arrow.down.right", #selector(toggleMaximized))
@@ -1217,7 +1222,7 @@ final class WorkspaceWindow: NSWindowController, NSWindowDelegate, NSToolbarDele
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         if identifier.rawValue == "presentation" {
             let item = NSToolbarItem(itemIdentifier: identifier)
-            item.label = "Desk or map"
+            item.label = "Canvas, Map or Index"
             item.view = presentation
             item.isBordered = false
             return item

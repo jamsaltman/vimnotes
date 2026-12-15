@@ -80,10 +80,10 @@ extension WorkspaceWindow {
             guard let self, let window, window.attachedSheet == nil,
                   let card = state.cards.first(where: { $0.id == self.state.activeID }) else { return }
             let path = card.snapshot.path
-            let name = path.isEmpty ? "this jot" : "“\((path as NSString).lastPathComponent)”"
+            let name = path.isEmpty ? "this note" : "“\((path as NSString).lastPathComponent)”"
             let alert = NSAlert()
             alert.messageText = "Move \(name) to Trash?"
-            alert.informativeText = "This closes every view of the note on this desk. You can recover the file from the Trash in Finder."
+            alert.informativeText = "This closes every view of the note on this canvas. You can recover the file from the Trash in Finder."
             alert.addButton(withTitle: "Cancel").keyEquivalent = "\r"
             let trash = alert.addButton(withTitle: "Move to Trash")
             trash.hasDestructiveAction = true

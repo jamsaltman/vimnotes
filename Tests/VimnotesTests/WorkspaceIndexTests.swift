@@ -11,7 +11,7 @@ final class WorkspaceIndexTests: XCTestCase {
         var desk = DeskState()
         let original = desk.add(path: "writing.md")
         _ = desk.add(path: "writing.md")
-        let jot = desk.addJot(beside: original)
+        let jot = desk.add(beside: original, quick: true)
         let index = WorkspaceIndex.load(root: root, paths: ["writing.md", "trip.md"], cards: desk.cards,
             live: ["writing.md": ["New draft"], "draft:" + jot: ["Find this thought"]])
         XCTAssertEqual(index.documents.count, 3)
@@ -38,16 +38,17 @@ final class WorkspaceIndexTests: XCTestCase {
         XCTAssertEqual(index.matches(scope: .all, query: "Example").count, 2)
     }
 
-    func testPageCoverMovesFollowingPagesButDoesNotChangeMarkdown() async throws {
+    func testCoverLeavesNeighborsAndMarkdownUntouched() async throws {
         var desk = DeskState()
         let first = desk.add(path: "one.md")
-        let next = desk.addPage(path: "two.md", beside: first)
+        let next = desk.add(path: "two.md", beside: first)
+        let neighbor = desk.cards[1].frame
         let before = desk.cards[0]
         desk.setCover(PageCover.nightService, on: first)
         XCTAssertEqual(desk.cards[0].snapshot, before.snapshot)
         XCTAssertEqual(desk.cards[0].frame.height - before.frame.height, DeskCard.coverHeight)
         XCTAssertEqual(desk.cards[1].id, next)
-        XCTAssertLessThan(desk.cards[0].frame.maxY, desk.cards[1].y)
+        XCTAssertEqual(desk.cards[1].frame, neighbor)
         let restored = try JSONDecoder().decode(DeskState.self, from: JSONEncoder().encode(desk))
         XCTAssertEqual(restored, desk)
         let image = await PageCover.image(for: PageCover.nightService)

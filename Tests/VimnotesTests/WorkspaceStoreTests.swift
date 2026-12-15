@@ -54,16 +54,16 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(legacy.frame.height, 69 + 4 * 21)
     }
 
-    func testNearestOpenRightPlacementAndDirectionalMovement() {
+    func testNearbyPlacementAndDirectionalMovement() {
         var desk = DeskState()
         let first = desk.add()
         let right = desk.add(beside: first)
-        let belowRight = desk.add(beside: first)
+        let below = desk.add(beside: first)
         let before = desk.cards
-        _ = desk.add(beside: first)
+        let left = desk.add(beside: first)
 
         XCTAssertEqual(Array(desk.cards.prefix(before.count)), before)
-        XCTAssertTrue(desk.cards.dropFirst().allSatisfy { $0.x > desk.cards[0].x })
+        XCTAssertGreaterThan(desk.cards[1].x, desk.cards[0].frame.maxX)
         for (index, a) in desk.cards.enumerated() {
             for b in desk.cards.dropFirst(index + 1) {
                 XCTAssertFalse(a.frame.intersects(b.frame))
@@ -71,9 +71,9 @@ final class WorkspaceStoreTests: XCTestCase {
         }
         XCTAssertEqual(desk.neighbor(of: first, direction: "l"), right)
         XCTAssertEqual(desk.neighbor(of: right, direction: "h"), first)
-        XCTAssertEqual(desk.neighbor(of: right, direction: "j"), belowRight)
-        XCTAssertEqual(desk.neighbor(of: belowRight, direction: "k"), right)
-        XCTAssertNil(desk.neighbor(of: first, direction: "h"))
+        XCTAssertEqual(desk.neighbor(of: first, direction: "j"), below)
+        XCTAssertEqual(desk.neighbor(of: below, direction: "k"), first)
+        XCTAssertEqual(desk.neighbor(of: first, direction: "h"), left)
     }
 
     func testMarkdownIndexSkipsHiddenPathsAndLinks() async throws {

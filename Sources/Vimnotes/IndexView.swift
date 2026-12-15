@@ -155,7 +155,7 @@ final class IndexView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSea
     func load(store: WorkspaceStore, cards: [DeskCard], live: [String: [String]]) {
         loading?.cancel()
         currentJots = Dictionary(uniqueKeysWithValues: cards.compactMap { card in
-            card.isJot ? card.source.map { (card.id, $0) } : nil
+            card.source.map { (card.id, $0) }
         })
         covers = Dictionary(uniqueKeysWithValues: cards.compactMap { card in
             card.cover.map { (card.id, $0) }

@@ -11,7 +11,7 @@ import time
 def main():
     project = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--app", type=Path, default=project / "dist" / "Vimnotes Margins.app")
+    parser.add_argument("--app", type=Path, default=project / "dist" / "Vimnotes.app")
     parser.add_argument("--output", type=Path, help="Keep the report at this path")
     args = parser.parse_args()
     executable = args.app.resolve() / "Contents" / "MacOS" / "Vimnotes"

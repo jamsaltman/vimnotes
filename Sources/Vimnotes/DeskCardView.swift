@@ -1,7 +1,7 @@
 import AppKit
 
 enum DeskNoteAction {
-    case close, rename, trash, page, chooseCover, removeCover, toggleTask, source
+    case close, rename, trash, toggleTitle, chooseCover, removeCover, toggleTask, source
 }
 
 enum DeskInk {
@@ -69,7 +69,7 @@ final class DeskCardView: NSView {
     private var photoLoad: Task<Void, Never>?
     private var coverHeight: CGFloat { expanded || shortcut != nil || card.coverInset == 0 ? 0 : card.coverInset + 44 }
     private var task: MarkdownTask? {
-        guard compact, card.snapshot.topline == 1, card.snapshot.totalLines == 1,
+        guard shortcut == nil, card.snapshot.topline == 1, card.snapshot.totalLines == 1,
               let line = card.snapshot.lines.first else { return nil }
         return MarkdownTask(line)
     }
@@ -105,7 +105,7 @@ final class DeskCardView: NSView {
     private let actionsButton = NSButton()
     private var hoverArea: NSTrackingArea?
     private var hovering = false
-    private var compact: Bool { card.isJot && !expanded && shortcut == nil }
+    private var compact: Bool { card.isCompact && !expanded && shortcut == nil }
     private var shortcut: String?
     private var editingFont = NSFont.monospacedSystemFont(ofSize: 14, weight: .regular)
     private var cellSize = CGSize(width: 9, height: 21)
@@ -115,6 +115,8 @@ final class DeskCardView: NSView {
     var onSelect: (() -> Void)?
     var onNoteAction: ((DeskNoteAction) -> Void)?
     var onDragEnd: ((CGPoint) -> Void)?
+    var onResize: ((CGFloat, Bool) -> Void)?
+    private var resizing: (x: CGFloat, width: CGFloat, scale: CGFloat)?
     private var dragStart: CGPoint?
     private var initialOrigin = CGPoint.zero
     private var moved = false
@@ -171,7 +173,7 @@ final class DeskCardView: NSView {
         let coverChanged = !hasConfiguration || self.card.cover != card.cover
         hasConfiguration = true
         let focusChanged = self.active != active || self.expanded != expanded ||
-            self.shortcut != shortcut || self.card.isJot != card.isJot
+            self.shortcut != shortcut || self.card.isCompact != card.isCompact
         let needsInk = coverChanged || focusChanged || self.shortcut != shortcut || !active || shortcut != nil ||
             self.card.snapshot.path != card.snapshot.path || self.card.snapshot.modified != card.snapshot.modified
         self.card = card
@@ -202,7 +204,11 @@ final class DeskCardView: NSView {
         if self.cellSize != cellSize { needsLayout = true }
         self.cellSize = cellSize
         placeholder.font = font
-        if focusChanged { refreshAppearance(); needsLayout = true }
+        if focusChanged {
+            refreshAppearance()
+            needsLayout = true
+            window?.invalidateCursorRects(for: self)
+        }
         if needsInk { needsDisplay = true }
         let empty = card.snapshot.path.isEmpty && card.snapshot.totalLines == 1 &&
             card.snapshot.lines.allSatisfy(\.isEmpty)
@@ -213,7 +219,7 @@ final class DeskCardView: NSView {
         setAccessibilityLabel(shortcut.map { "\(name), jump key \($0)" } ?? name)
         setAccessibilityRole(shortcut == nil ? .group : .button)
         updateButton()
-        taskButton.isHidden = task == nil
+        taskButton.isHidden = task == nil || !compact
         if let task {
             taskButton.image = NSImage(systemSymbolName: task.done ? "checkmark.square.fill" : "square", accessibilityDescription: nil)?
                 .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
@@ -230,12 +236,12 @@ final class DeskCardView: NSView {
     @objc private func follow() { onNoteAction?(.source) }
 
     private func updateButton() {
-        sourceButton.isHidden = !compact || !hovering && !active || card.source == nil || spatialKey != nil
+        sourceButton.isHidden = shortcut != nil || (!hovering && !active) || card.source == nil || spatialKey != nil
         if let source = card.source {
             sourceButton.toolTip = "Jump to " + source.label + "   ⌥↩"
             sourceButton.setAccessibilityLabel("Jump to " + source.label)
         }
-        actionsButton.isHidden = shortcut != nil || spatialKey != nil || (compact && !active && !hovering)
+        actionsButton.isHidden = shortcut != nil || spatialKey != nil || (!active && !hovering)
         actionsButton.contentTintColor = photo != nil && coverHeight > 0 ? .white : hovering ? DeskInk.ink : DeskInk.quiet
     }
 
@@ -251,12 +257,14 @@ final class DeskCardView: NSView {
     override func mouseEntered(with event: NSEvent) {
         hovering = true
         updateButton()
-        if compact { onHover?(true) }
+        needsDisplay = true
+        if card.source != nil { onHover?(true) }
     }
 
     override func mouseExited(with event: NSEvent) {
         hovering = false
         updateButton()
+        needsDisplay = true
         onHover?(false)
     }
 
@@ -269,7 +277,7 @@ final class DeskCardView: NSView {
     static let jotPadding: CGFloat = 56
     private static let jotInset: CGFloat = 26
 
-    var editorFrame: CGRect { textFrame(expanded: expanded, jot: card.isJot, cover: card.coverInset) }
+    var editorFrame: CGRect { textFrame(expanded: expanded, jot: card.isCompact, cover: card.coverInset) }
 
     private func textFrame(expanded: Bool, jot: Bool, cover: CGFloat) -> CGRect {
         if jot && !expanded {
@@ -289,12 +297,12 @@ final class DeskCardView: NSView {
 
     private func refreshAppearance() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            let resting = compact ? NSColor.clear : DeskInk.restingPaper
+            let resting = DeskInk.restingPaper
             layer?.backgroundColor = (active || expanded ? DeskInk.paper : resting).cgColor
-            layer?.cornerRadius = expanded ? 0 : compact ? 7 : 12
+            layer?.cornerRadius = expanded ? 0 : compact ? 9 : 12
             layer?.masksToBounds = true
             layer?.borderColor = (active ? DeskInk.focusLine : DeskInk.line).cgColor
-            layer?.borderWidth = expanded || compact ? 0 : shortcut != nil && active ? 1.5 : 0.65
+            layer?.borderWidth = expanded ? 0 : active ? 1.2 : 0.75
         }
         needsDisplay = true
     }
@@ -306,10 +314,12 @@ final class DeskCardView: NSView {
 
     override func layout() {
         super.layout()
-        sourceButton.frame = CGRect(x: bounds.width - 28, y: 31, width: 26, height: 23)
-        taskButton.frame = CGRect(x: 0, y: 9, width: 23, height: 24)
+        sourceButton.frame = compact
+            ? CGRect(x: bounds.width - 30, y: 30, width: 23, height: 23)
+            : CGRect(x: editorFrame.maxX - 55, y: 18, width: 24, height: 23)
+        taskButton.frame = CGRect(x: 3, y: active ? 9 : 16, width: 23, height: 24)
         actionsButton.frame = compact
-            ? CGRect(x: bounds.width - 28, y: 8, width: 26, height: 26)
+            ? CGRect(x: bounds.width - 30, y: 4, width: 23, height: 26)
             : CGRect(x: editorFrame.maxX - 24, y: 16, width: 32, height: 27)
         let top = floor((cellSize.height - editingFont.ascender + editingFont.descender) / 2)
         placeholder.frame = CGRect(x: editorFrame.minX + cellSize.width + 3, y: editorFrame.minY + top,
@@ -329,6 +339,11 @@ final class DeskCardView: NSView {
             drawLabel(key, in: box.insetBy(dx: 1, dy: 2), font: .monospacedSystemFont(ofSize: 13, weight: .bold),
                       color: DeskInk.keyInk, alignment: .center)
         }
+        if hovering && !expanded {
+            DeskInk.quiet.withAlphaComponent(0.6).setFill()
+            NSBezierPath(roundedRect: CGRect(x: bounds.maxX - 5, y: bounds.midY - 9, width: 2, height: 18),
+                         xRadius: 1, yRadius: 1).fill()
+        }
         if compact {
             drawJot()
             return
@@ -343,12 +358,14 @@ final class DeskCardView: NSView {
         let hasPhoto = photo != nil && coverHeight > 0
         if hasPhoto, let photo {
             PageCover.draw(photo, in: CGRect(x: 0, y: 0, width: bounds.width, height: coverHeight))
-            NSColor.black.withAlphaComponent(0.45).setFill()
-            NSBezierPath(roundedRect: actionsButton.frame, xRadius: 8, yRadius: 8).fill()
+            if !actionsButton.isHidden {
+                NSColor.black.withAlphaComponent(0.45).setFill()
+                NSBezierPath(roundedRect: actionsButton.frame, xRadius: 8, yRadius: 8).fill()
+            }
         }
         let size: CGFloat = hasPhoto ? 30 : expanded ? 24 : 21
         let titleRect = CGRect(x: editorFrame.minX, y: coverHeight > 0 ? coverHeight - 53 : 14,
-                               width: max(1, editorFrame.width - 46), height: 44)
+                               width: max(1, editorFrame.width - (card.source == nil ? 40 : 68)), height: 44)
         let color = hasPhoto ? NSColor.white : active ? DeskInk.ink : DeskInk.passage
         drawLabel(title, in: titleRect, font: pageTypeface(size), color: color)
         if active && !expanded && !hasPhoto {
@@ -366,27 +383,28 @@ final class DeskCardView: NSView {
         let snapshot = card.snapshot
         let marked = snapshot.featuredPassage
         let check = task
-        (active ? DeskInk.paper : DeskInk.desk).setFill()
-        NSBezierPath(ovalIn: CGRect(x: 1, y: 11, width: 20, height: 20)).fill()
+        let text = check?.body ?? marked?.text ?? snapshot.lines.joined(separator: "\n")
+        let font = NSFont.systemFont(ofSize: 14.5, weight: .regular)
+        let single = !active && !text.contains("\n") && (text as NSString).size(withAttributes: [.font: font]).width <= editorFrame.width
+        let top: CGFloat = single ? 17 : 10
         if check == nil {
             if active || marked != nil {
                 drawSymbol(marked == nil ? "circle.fill" : "bookmark.fill",
-                           in: CGRect(x: 5, y: 15, width: 12, height: 12), color: DeskInk.accent)
+                           in: CGRect(x: 7, y: top + 5, width: 12, height: 12), color: DeskInk.accent)
             } else {
                 DeskInk.cool.setFill()
-                NSBezierPath(ovalIn: CGRect(x: 8, y: 18, width: 6, height: 6)).fill()
+                NSBezierPath(ovalIn: CGRect(x: 11, y: top + 8, width: 6, height: 6)).fill()
             }
         }
         guard !active else { return }
-        let text = check?.body ?? marked?.text ?? snapshot.lines.joined(separator: "\n")
-        let view = CGRect(x: Self.jotInset, y: 10, width: editorFrame.width, height: editorFrame.height)
+        let view = CGRect(x: Self.jotInset, y: top, width: editorFrame.width, height: editorFrame.height)
         let style = NSMutableParagraphStyle()
         style.minimumLineHeight = 20
         style.maximumLineHeight = 20
         style.lineBreakMode = .byWordWrapping
         let done = check?.done == true
         var attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 14.5, weight: .regular),
+            .font: font,
             .foregroundColor: done ? DeskInk.quiet : DeskInk.ink,
             .paragraphStyle: style
         ]
@@ -457,12 +475,12 @@ final class DeskCardView: NSView {
 
     private func drawOverview(_ shortcut: String) {
         let pad: CGFloat = 17
-        let banner = !card.isJot && photo != nil && bounds.height >= 168
+        let banner = !card.isCompact && photo != nil && bounds.height >= 168
         if banner, let photo {
             PageCover.draw(photo, in: NSRect(x: 0, y: 0, width: bounds.width, height: 84))
         }
         let keyWidth = max(27, CGFloat(shortcut.count) * 10 + 13)
-        let keyBox = CGRect(x: pad, y: card.isJot ? 16 : banner ? 41 : 18, width: keyWidth, height: 25)
+        let keyBox = CGRect(x: pad, y: card.isCompact ? 16 : banner ? 41 : 18, width: keyWidth, height: 25)
         let cap = NSBezierPath(roundedRect: keyBox, xRadius: 5, yRadius: 5)
         (active ? DeskInk.accent : DeskInk.tint).setFill()
         cap.fill()
@@ -473,12 +491,12 @@ final class DeskCardView: NSView {
         let mark = snapshot.featuredPassage
         let width = bounds.width - keyBox.maxX - pad - 13
         let name = (filename as NSString).deletingPathExtension.replacingOccurrences(of: "-", with: " ")
-        if !card.isJot {
+        if !card.isCompact {
             drawLabel(name, in: CGRect(x: keyBox.maxX + 13, y: banner ? 38 : 15, width: width, height: 30),
                       font: pageTypeface(20), color: banner ? .white : DeskInk.ink)
         }
-        let left = card.isJot ? keyBox.maxX + 13 : pad
-        let y: CGFloat = card.isJot ? 15 : banner ? 99 : 59
+        let left = card.isCompact ? keyBox.maxX + 13 : pad
+        let y: CGFloat = card.isCompact ? 15 : banner ? 99 : 59
         var rect = CGRect(x: left, y: y, width: bounds.width - pad - left, height: bounds.height - y - 10)
         let body: String
         if let mark {
@@ -487,14 +505,14 @@ final class DeskCardView: NSView {
             rect.origin.x += 25
             rect.size.width -= 25
             body = mark.text
-        } else if card.isJot {
+        } else if card.isCompact {
             let text = snapshot.lines.joined(separator: " ")
             if let task = MarkdownTask(text) { body = (task.done ? "☑ " : "☐ ") + task.body }
             else { body = text }
         } else {
             body = snapshot.excerpt.filter { !$0.isEmpty }.joined(separator: "\n")
         }
-        let font = card.isJot ? NSFont.systemFont(ofSize: 15) : NSFont.monospacedSystemFont(ofSize: 13.5, weight: .regular)
+        let font = card.isCompact ? NSFont.systemFont(ofSize: 15) : NSFont.monospacedSystemFont(ofSize: 13.5, weight: .regular)
         let style = NSMutableParagraphStyle()
         style.minimumLineHeight = 20
         style.lineBreakMode = .byWordWrapping
@@ -514,9 +532,11 @@ final class DeskCardView: NSView {
         super.resetCursorRects()
         if shortcut != nil || !active { addCursorRect(bounds, cursor: .pointingHand) }
         if shortcut == nil && !expanded {
+            if compact { addCursorRect(CGRect(x: 0, y: 0, width: bounds.width - 30, height: 10), cursor: .openHand) }
             let handle = compact ? CGRect(x: 0, y: 0, width: 24, height: bounds.height)
                 : CGRect(x: 0, y: 0, width: max(0, bounds.width - 44), height: 48)
             addCursorRect(handle, cursor: .openHand)
+            addCursorRect(CGRect(x: bounds.maxX - 9, y: 0, width: 9, height: bounds.height), cursor: .resizeLeftRight)
         }
     }
 
@@ -541,14 +561,13 @@ final class DeskCardView: NSView {
         if let source = card.source {
             menu.addItem(item("Jump to " + source.label, .source, symbol: "arrow.turn.up.left"))
         }
-        if card.isJot {
-            menu.addItem(item("Make a Page", .page, symbol: "doc"))
-            if let task { menu.addItem(item(task.done ? "Reopen Task" : "Complete Task", .toggleTask, symbol: "checkmark.square")) }
-        } else {
-            menu.addItem(item(card.cover == nil ? "Add Cover…" : "Change Cover…", .chooseCover, symbol: "photo"))
-            if card.cover != nil { menu.addItem(item("Remove Cover", .removeCover, symbol: "photo.badge.minus")) }
-            menu.addItem(.separator())
+        if let task { menu.addItem(item(task.done ? "Reopen Task" : "Complete Task", .toggleTask, symbol: "checkmark.square")) }
+        if card.cover == nil {
+            menu.addItem(item(card.isCompact ? "Show Title" : "Hide Title", .toggleTitle, symbol: "textformat"))
         }
+        menu.addItem(item(card.cover == nil ? "Add Cover…" : "Change Cover…", .chooseCover, symbol: "photo"))
+        if card.cover != nil { menu.addItem(item("Remove Cover", .removeCover, symbol: "photo.badge.minus")) }
+        menu.addItem(.separator())
         menu.addItem(close)
         menu.addItem(.separator())
         menu.addItem(item("Rename File…", .rename, symbol: "pencil"))
@@ -565,12 +584,21 @@ final class DeskCardView: NSView {
     override func mouseDown(with event: NSEvent) {
         let local = convert(event.locationInWindow, from: nil)
         moved = false
-        let handle = compact ? local.x < Self.jotInset : local.y <= max(48, coverHeight)
+        if !expanded, shortcut == nil, local.x >= bounds.maxX - 9 {
+            resizing = (event.locationInWindow.x, bounds.width, frame.width / max(1, bounds.width))
+            dragStart = nil
+            return
+        }
+        let handle = compact ? !active || local.x < Self.jotInset || local.y < 10 || local.y >= editorFrame.maxY : local.y <= max(48, coverHeight)
         dragStart = !expanded && shortcut == nil && handle ? superview?.convert(event.locationInWindow, from: nil) : nil
         initialOrigin = frame.origin
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if let resizing {
+            onResize?(resizing.width + (event.locationInWindow.x - resizing.x) / resizing.scale, false)
+            return
+        }
         guard let dragStart, let parent = superview else { return }
         let now = parent.convert(event.locationInWindow, from: nil)
         let dx = now.x - dragStart.x
@@ -582,6 +610,12 @@ final class DeskCardView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if let start = resizing {
+            resizing = nil
+            onResize?(start.width + (event.locationInWindow.x - start.x) / start.scale, true)
+            window?.invalidateCursorRects(for: self)
+            return
+        }
         let didMove = moved
         dragStart = nil
         moved = false

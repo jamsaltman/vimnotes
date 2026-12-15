@@ -1,10 +1,10 @@
 import Foundation
 
-/// A writable desk on first launch. Only create the sample when its folder
+/// A writable canvas on first launch. Only create the sample when its folder
 /// is new, so deletions and edits made while trying the preview stay put.
 enum ExampleDesk {
     static var folder: URL {
-        WorkspaceStore.applicationDirectory.appendingPathComponent("My notes", isDirectory: true)
+        WorkspaceStore.applicationDirectory.appendingPathComponent("My canvas", isDirectory: true)
     }
 
     static func open(at directory: URL = folder, stateDirectory: URL? = nil) throws -> URL {
@@ -26,45 +26,55 @@ enum ExampleDesk {
             return snapshot
         }
 
+        func place(_ note: DeskSnapshot, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat,
+                   compact: Bool = false, cover: String? = nil, source: JotSource? = nil) {
+            desk.cards.append(DeskCard(x: x, y: y, snapshot: note, jumpSlot: desk.cards.count,
+                                       cover: cover, source: source, noteWidth: width, hidesTitle: compact))
+        }
+
+        desk.fitOnOpen = true
         var week = try write("This week.md", """
-        Mon   Drop the bike off before work
-        Thu   Pottery class at 7
+        Mon   Bike shop at 9
+        Thu   Pottery class
         Sat   Day trip with Ren
 
         # [Kamakura](Kamakura.md)
-
-        Something to look up
-        Why did the blue glaze crack as it cooled?
         """)
         week.line = 5
         week.column = 3
         week.excerpt = Array(week.lines.prefix(3))
-        desk.cards.append(DeskCard(x: 0, y: 0, snapshot: week, jumpSlot: 0, cover: PageCover.nightService))
+        place(week, 0, 32, 290)
         desk.activeID = week.id
+
         let trip = try write("Kamakura.md", """
-        Meet at Kita-Kamakura around 10.
-        Walk to Engaku-ji, then down to the sea.
-        Rain plan — café and the art museum.
+        Meet at Kita-Kamakura at 10.
+        Walk from the temple to the sea.
+        Take the little train home.
         """)
-        desk.cards.append(DeskCard(x: 0, y: 360, snapshot: trip, jumpSlot: 1))
-        let jots = [
-            ("ask-ren", "- [ ] Ask Ren which train works for her."),
-            ("glaze", "The tiny cracks might be called crazing."),
-            ("bike-lights", "- [x] Charge the bike lights."),
-            ("camera", "Take the small camera this time."),
-            ("studio", "- [ ] Bring the blue bowl to class."),
-            ("next-trip", "Save the coastal walk for a quiet weekday.")
-        ]
-        let sourceRows = [3, 8, 1, 5, 2, 5]
-        for (index, entry) in jots.enumerated().reversed() {
-            let (name, text) = entry
-            let note = try write("notes/\(name).md", text)
-            desk.addJot(beside: week.id, snapshot: note)
-            desk.cards[desk.cards.count - 1].jumpSlot = index + 2
-            let row = sourceRows[index]
-            desk.cards[desk.cards.count - 1].source = JotSource(id: week.id, path: week.path, row: row,
-                                                               column: 0, quote: week.lines[row - 1])
-        }
+        place(trip, 326, 0, 352, cover: PageCover.nightService)
+        place(try write("Reading list.md", """
+        The Summer Book
+        Kitchen
+        Ways of Seeing
+        The Waves
+        """), 720, 50, 242)
+        place(try write("notes/ask-ren.md", "- [ ] Ask Ren which train works"), 337, 256, 285, compact: true,
+              source: JotSource(id: week.id, path: week.path, row: 3, column: 0, quote: week.lines[2]))
+        place(try write("notes/bike-lights.md", "- [x] Charge the bike lights"), 21, 257, 243, compact: true)
+        place(try write("Studio.md", """
+        Blue bowl, test 03
+        Two coats of celadon.
+        Fine cracks near the rim.
+        """), 0, 351, 287)
+        place(try write("notes/glaze.md", "What if I let the kiln cool more slowly next time?"),
+              325, 426, 294, compact: true)
+        place(try write("On film.md", """
+        Finish the roll of HP5.
+        Look for long shadows
+        by the water.
+
+        Pack the 35mm lens.
+        """), 687, 274, 282)
         try fm.moveItem(at: staging, to: directory)
         try WorkspaceStore(root: directory, stateDirectory: stateDirectory).save(desk)
         return directory

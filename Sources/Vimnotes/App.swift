@@ -99,7 +99,7 @@ final class DeskApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let bundled = resource?.appendingPathComponent("desk.lua")
         let script = bundled.flatMap { fm.fileExists(atPath: $0.path) ? $0 : nil }
             ?? Bundle.module.url(forResource: "desk", withExtension: "lua")
-        guard let script else { throw NvimError(message: "The desk editor configuration is missing.") }
+        guard let script else { throw NvimError(message: "The note editor configuration is missing.") }
         return (nvim, try String(contentsOf: script, encoding: .utf8))
     }
 
@@ -282,7 +282,7 @@ final class DeskApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
-        panel.prompt = "Open Desk"
+        panel.prompt = "Open Canvas"
         if panel.runModal() == .OK, let url = panel.url {
             do { try show(url) } catch { report(error) }
         }
@@ -294,21 +294,22 @@ final class DeskApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         alert.informativeText = """
         ⌘O    Open a folder of Markdown notes.
         ⌘D    Open today’s note. ⌘N starts a new note.
-        ⌘P    Put an existing note on the desk.
+        Double-click empty space to add a note there. Drag a note’s right edge to resize it.
+        ⌘P    Put an existing note on the canvas.
         ⌘K    Search notes, headings and marks. ⌘2 shows open tasks.
 
         Press i to edit a note and Esc to return to Normal mode. On a # heading, press Return to create a linked note or follow its link.
 
-        ⌘J    Capture a thought in the margin. Press it again to return.
-        ⌥Return    Jump from a jot to the line it came from.
+        ⌘J    Start a quick note nearby. Press it again to return.
+        ⌥Return    Jump from a quick note to the line it came from.
         ⇧⌘J    Capture a task. Space x turns a line into a task or checks it off.
 
         Hold Space and use h/j/k/l to move between notes. Add Shift to move the note itself. Ctrl-Tab switches back to the previous note.
 
         ⌘1    Open the map. Type a note’s label to jump to it, or press Esc to go back. Set a Vim mark such as ma to feature that line on the map.
-        ⌘Return    Focus on one note in full screen. Press again to see the desk.
-        ⌘+ / ⌘−    Zoom the desk or change the full-screen text size.
-        ⌘W    Close the current view and keep its file. ⇧⌘W closes the desk.
+        ⌘Return    Focus on one note in full screen. Press again to see the canvas.
+        ⌘9    Fit all notes. Use ⌘+ / ⌘− to zoom or change full-screen text size.
+        ⌘W    Close the current view and keep its file. ⇧⌘W closes the canvas.
         """
         alert.runModal()
     }
@@ -334,26 +335,26 @@ final class DeskApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             return item
         }
         let app = menu("Vimnotes")
-        item(app, "About Vimnotes Margins", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
+        item(app, "About Vimnotes", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
         app.addItem(.separator())
-        item(app, "Hide Vimnotes Margins", #selector(NSApplication.hide(_:)), "h")
-        item(app, "Quit Vimnotes Margins", #selector(NSApplication.terminate(_:)), "q")
+        item(app, "Hide Vimnotes", #selector(NSApplication.hide(_:)), "h")
+        item(app, "Quit Vimnotes", #selector(NSApplication.terminate(_:)), "q")
         let file = menu("File")
         item(file, "Open Workspace…", #selector(chooseFolder), "o", self)
-        item(file, "Open Example Desk", #selector(openExampleDesk), "", self)
+        item(file, "Open Example Canvas", #selector(openExampleDesk), "", self)
         item(file, "Today’s Note", #selector(WorkspaceWindow.today), "d")
-        item(file, "New Page", #selector(WorkspaceWindow.newPage), "n")
+        item(file, "New Note", #selector(WorkspaceWindow.newPage), "n")
         item(file, "Place a Note…", #selector(WorkspaceWindow.placeNote), "p")
         item(file, "Place Another View of This Note", #selector(WorkspaceWindow.duplicateView))
         file.addItem(.separator())
         item(file, "Save Notes", #selector(WorkspaceWindow.saveNotes), "s")
-        item(file, "Set Page Cover…", #selector(WorkspaceWindow.chooseCover))
+        item(file, "Set Note Cover…", #selector(WorkspaceWindow.chooseCover))
         item(file, "Rename File…", #selector(WorkspaceWindow.renameNote))
         item(file, "Move File to Trash…", #selector(WorkspaceWindow.trashNote))
         item(file, "Show Workspace in Finder", #selector(WorkspaceWindow.revealFolder))
         file.addItem(.separator())
         item(file, "Close Note", #selector(closeNoteOrWindow), "w", self)
-        item(file, "Close Desk", #selector(closeDesk), "w", self).keyEquivalentModifierMask = [.command, .shift]
+        item(file, "Close Canvas", #selector(closeDesk), "w", self).keyEquivalentModifierMask = [.command, .shift]
         let edit = menu("Edit")
         item(edit, "Undo", Selector(("undo:")), "z")
         item(edit, "Redo", Selector(("redo:")), "Z")
@@ -362,22 +363,23 @@ final class DeskApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         item(edit, "Copy", #selector(NSText.copy(_:)), "c")
         item(edit, "Paste", #selector(NSText.paste(_:)), "v")
         item(edit, "Select All", #selector(NSResponder.selectAll(_:)), "a")
-        let desk = menu("Desk")
+        let desk = menu("Canvas")
         item(desk, "Search Workspace…", #selector(WorkspaceWindow.findInWorkspace), "k")
         item(desk, "Review Open Tasks", #selector(WorkspaceWindow.reviewTasks), "2")
         desk.addItem(.separator())
-        item(desk, "New Task in Margin", #selector(WorkspaceWindow.newTask), "j").keyEquivalentModifierMask = [.command, .shift]
-        item(desk, "Jot Beside or Return", #selector(WorkspaceWindow.jot), "j")
+        item(desk, "New Task", #selector(WorkspaceWindow.newTask), "j").keyEquivalentModifierMask = [.command, .shift]
+        item(desk, "Quick Note or Return", #selector(WorkspaceWindow.jot), "j")
         desk.addItem(.separator())
         item(desk, "Jump to Source Line", #selector(WorkspaceWindow.jumpToSource), "\r").keyEquivalentModifierMask = .option
-        item(desk, "Make Jot a Page", #selector(WorkspaceWindow.promoteJot))
+        item(desk, "Toggle Note Title", #selector(WorkspaceWindow.toggleNoteTitle))
         item(desk, "Last Used Note", #selector(WorkspaceWindow.previousActiveNote), "\t").keyEquivalentModifierMask = .control
         item(desk, "Previous Note", #selector(WorkspaceWindow.previousNote), "[")
         item(desk, "Next Note", #selector(WorkspaceWindow.nextNote), "]")
         let view = menu("View")
         item(view, "Maximize Note", #selector(WorkspaceWindow.toggleMaximized), "\r")
-        item(view, "Desk Overview", #selector(WorkspaceWindow.toggleOverview), "1")
+        item(view, "Show Map", #selector(WorkspaceWindow.toggleOverview), "1")
         view.addItem(.separator())
+        item(view, "Fit Canvas", #selector(WorkspaceWindow.fitCanvas), "9")
         item(view, "Zoom In", #selector(WorkspaceWindow.zoomIn), "+")
         item(view, "Zoom Out", #selector(WorkspaceWindow.zoomOut), "-")
         item(view, "Actual Size", #selector(WorkspaceWindow.actualSize), "0")

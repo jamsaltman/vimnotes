@@ -106,34 +106,50 @@ struct JotSource: Codable, Equatable, Sendable {
 }
 
 struct DeskCard: Codable, Identifiable, Equatable, Sendable {
-    static let width: CGFloat = 530
+    private static let legacyWidth: CGFloat = 530
     static let maximumHeight: CGFloat = 69 + 16 * 21
     var id: String { snapshot.id }
     var x: CGFloat
     var y: CGFloat
     var snapshot: DeskSnapshot
-    // A margin is anchored to a page until its jots are moved out individually.
-    var marginID: String?
     var jumpSlot: Int?
-    // Covers are view settings. Markdown stays portable across machines.
     var cover: String?
     var source: JotSource?
+    var noteWidth: CGFloat?
+    var hidesTitle: Bool?
     static let coverHeight: CGFloat = 78
-    var coverInset: CGFloat { !isJot && cover != nil ? Self.coverHeight : 0 }
-    static let jotWidth: CGFloat = 348
-    static let marginGap: CGFloat = 44
-    static let marginHeader: CGFloat = 43
-    static let jotGap: CGFloat = 4
-    var isJot: Bool { marginID != nil }
+    static let regularWidth: CGFloat = 380
+    static let quickWidth: CGFloat = 266
+    static let widthRange: ClosedRange<CGFloat> = 210...960
+    var coverInset: CGFloat { cover == nil ? 0 : Self.coverHeight }
+    var isCompact: Bool { hidesTitle == true && cover == nil }
 
     var frame: CGRect {
-        let contentRows = max(1, snapshot.wrappedRows ?? snapshot.totalLines)
-        if isJot {
-            let rows = min(9, contentRows)
-            return CGRect(x: x, y: y, width: Self.jotWidth, height: 14 + 21 * CGFloat(max(2, rows)))
-        }
-        let rows = min(15, contentRows) + 1 // One extra Neovim grid row for its command line.
-        return CGRect(x: x, y: y, width: Self.width, height: 69 + CGFloat(rows) * 21 + coverInset)
+        let width = noteWidth ?? Self.legacyWidth
+        let rows = max(1, snapshot.wrappedRows ?? snapshot.totalLines)
+        let height = isCompact ? 14 + 21 * CGFloat(min(16, max(2, rows)))
+            : 69 + CGFloat(min(15, rows) + 1) * 21 + coverInset
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+}
+
+extension DeskCard {
+    // Versions through 0.7 saved an owner on small notes. Import their exact
+    // geometry once. Subsequent saves only describe the individual card.
+    private enum LegacyKeys: String, CodingKey { case marginID }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        let legacy = try decoder.container(keyedBy: LegacyKeys.self)
+        let wasAttached = try legacy.decodeIfPresent(String.self, forKey: .marginID) != nil
+        x = try fields.decode(CGFloat.self, forKey: .x)
+        y = try fields.decode(CGFloat.self, forKey: .y)
+        snapshot = try fields.decode(DeskSnapshot.self, forKey: .snapshot)
+        jumpSlot = try fields.decodeIfPresent(Int.self, forKey: .jumpSlot)
+        cover = try fields.decodeIfPresent(String.self, forKey: .cover)
+        source = try fields.decodeIfPresent(JotSource.self, forKey: .source)
+        noteWidth = try fields.decodeIfPresent(CGFloat.self, forKey: .noteWidth) ?? (wasAttached ? 348 : nil)
+        hidesTitle = try fields.decodeIfPresent(Bool.self, forKey: .hidesTitle) ?? (wasAttached ? true : nil)
     }
 }
 
@@ -143,9 +159,10 @@ struct DeskState: Codable, Equatable, Sendable {
     var jotReturnID: String?
     var viewportX: CGFloat = 0
     var viewportY: CGFloat = 0
-    // Optional on disk so desks saved before zoom keep their layout.
+    // Only a brand-new example requests a fit. Reopening uses its saved camera.
+    var fitOnOpen: Bool?
     private var zoomScale: CGFloat?
-    static let zoomRange: ClosedRange<CGFloat> = 0.5...2.5
+    static let zoomRange: ClosedRange<CGFloat> = 0.05...2.5
     static let defaultZoom: CGFloat = 1.25
     var zoom: CGFloat {
         get { Self.clampedZoom(zoomScale ?? Self.defaultZoom) }
@@ -157,155 +174,120 @@ struct DeskState: Codable, Equatable, Sendable {
         return min(zoomRange.upperBound, max(zoomRange.lowerBound, scale))
     }
 
-    private static let gutter: CGFloat = 32
-
-    @discardableResult
-    mutating func add(path: String = "", beside id: String? = nil) -> String {
-        let snapshot = DeskSnapshot(id: UUID().uuidString.lowercased(), path: path)
-        let anchor = cards.first { $0.id == (id ?? activeID) } ?? cards.last
-        let position = anchor.map { freePosition(toRightOf: $0) } ?? .zero
-        cards.append(DeskCard(x: position.x, y: position.y, snapshot: snapshot, jumpSlot: nextSlot()))
-        return snapshot.id
+    var extent: CGRect {
+        cards.reduce(.null) { $0.union($1.frame) }
     }
 
-    // Assignments survive closing an unrelated view and reopening the desk.
+    @discardableResult
+    mutating func add(path: String = "", beside id: String? = nil, at point: CGPoint? = nil,
+                      visible: CGRect? = nil, quick: Bool = false, snapshot: DeskSnapshot? = nil) -> String {
+        let note = snapshot ?? DeskSnapshot(id: UUID().uuidString.lowercased(), path: path)
+        var card = DeskCard(x: 0, y: 0, snapshot: note, jumpSlot: nextSlot(),
+                            noteWidth: quick ? DeskCard.quickWidth : DeskCard.regularWidth,
+                            hidesTitle: quick)
+        if let point {
+            card.x = point.x
+            card.y = point.y
+        } else if let anchor = cards.first(where: { $0.id == (id ?? activeID) }) ?? cards.last {
+            let position = freePosition(for: card.frame.size, near: anchor.frame, visible: visible)
+            card.x = position.x
+            card.y = position.y
+        }
+        cards.append(card)
+        return card.id
+    }
+
     private func nextSlot() -> Int {
         let taken = Set(cards.enumerated().map { $0.element.jumpSlot ?? $0.offset })
         return (0...cards.count).first { !taken.contains($0) } ?? cards.count
     }
 
-    @discardableResult
-    mutating func addJot(beside id: String, snapshot: DeskSnapshot? = nil) -> String {
-        guard let anchor = cards.first(where: { $0.id == id }) else { return add() }
-        let jot = snapshot ?? DeskSnapshot(id: UUID().uuidString.lowercased())
-        let preferredX = anchor.frame.maxX + DeskCard.marginGap
-        let shared = cards.first { $0.isJot && abs($0.x - preferredX) < 1 }
-        let owner = anchor.marginID ?? shared?.marginID ?? anchor.id
-        let siblings = cards.filter { $0.marginID == owner }
-        var x = siblings.first?.x ?? preferredX
-        let top = siblings.map(\.y).min() ?? anchor.y + DeskCard.marginHeader
-        if siblings.isEmpty {
-            // Pre-existing free pages can already be in the preferred spot.
-            for other in cards.sorted(by: { $0.x < $1.x }) where other.frame.maxY > anchor.y {
-                if other.frame.maxX > x && other.x < x + DeskCard.jotWidth {
-                    x = other.frame.maxX + DeskCard.marginGap
-                }
+    // A file can be much taller than its empty placeholder. Finalize its position
+    // using the first Neovim snapshot, before displaying it. Never reflow on edit.
+    mutating func placeLoadedFile(_ id: String, beside anchorID: String, visible: CGRect?) {
+        guard let index = cards.firstIndex(where: { $0.id == id }),
+              let anchor = cards.first(where: { $0.id == anchorID }), id != anchorID else { return }
+        let rect = cards[index].frame
+        guard cards.contains(where: { $0.id != id && $0.frame.intersects(rect) }) ||
+                visible?.contains(rect) == false else { return }
+        var neighbors = self
+        neighbors.cards.remove(at: index)
+        let point = neighbors.freePosition(for: rect.size, near: anchor.frame, visible: visible)
+        move(id: id, to: point)
+    }
+
+    // Sweep the occupied vertical intervals at each candidate x. Prefer a
+    // fully visible space near the active note, in any direction. No earlier
+    // note is moved, even when its neighbor grows or closes.
+    private func freePosition(for size: CGSize, near origin: CGRect, visible: CGRect?) -> CGPoint {
+        let gap: CGFloat = 20
+        let right = origin.maxX + gap
+        let left = origin.minX - gap - size.width
+        var columns = [right, left, origin.minX, origin.maxX - size.width]
+        if let visible {
+            columns += [visible.minX, visible.maxX - size.width]
+        }
+        if cards.count < 100 {
+            for card in cards {
+                columns += [card.frame.maxX + gap, card.x - size.width - gap, card.x]
             }
         }
-        cards.append(DeskCard(x: x, y: top, snapshot: jot, marginID: owner, jumpSlot: nextSlot()))
-        reflowMargin(owner, from: top)
-        return jot.id
-    }
-
-    /// The capture position stays fixed. Older notes move just far enough to
-    /// leave room for the actual lines of the new thought.
-    private mutating func reflowMargin(_ owner: String, from top: CGFloat) {
-        var y = top
-        for i in cards.indices.reversed() where cards[i].marginID == owner {
-            cards[i].y = y
-            y += cards[i].frame.height + DeskCard.jotGap
+        let obstacles = cards.map { $0.frame.insetBy(dx: -gap, dy: -gap) }.sorted { $0.minY < $1.minY }
+        var winner = CGPoint(x: right, y: origin.minY)
+        var best: (Int, CGFloat, Int, CGFloat) = (Int.max, .infinity, Int.max, .infinity)
+        var examined = Set<CGFloat>()
+        for x in columns where examined.insert(x).inserted {
+            func consider(_ start: CGFloat, _ end: CGFloat) {
+                guard end - start >= size.height else { return }
+                var y = min(max(origin.minY, start), end - size.height)
+                if let visible, x >= visible.minX, x + size.width <= visible.maxX {
+                    let top = max(visible.minY, start)
+                    let bottom = min(visible.maxY, end)
+                    if bottom - top >= size.height { y = min(max(origin.minY, top), bottom - size.height) }
+                }
+                let box = CGRect(origin: CGPoint(x: x, y: y), size: size)
+                let outside = visible.map { $0.contains(box) ? 0 : 1 } ?? 0
+                let dx = max(0, max(origin.minX - box.maxX, box.minX - origin.maxX))
+                let dy = max(0, max(origin.minY - box.maxY, box.minY - origin.maxY))
+                let side = x >= origin.maxX ? 0 : y >= origin.maxY ? 1 : x < origin.minX ? 2 : 3
+                let rank = (outside, hypot(dx, dy), side, hypot(x - origin.minX, y - origin.minY))
+                if rank < best { best = rank; winner = box.origin }
+            }
+            var start = -CGFloat.greatestFiniteMagnitude
+            for rect in obstacles where rect.maxX > x && rect.minX < x + size.width {
+                consider(start, rect.minY)
+                start = max(start, rect.maxY)
+            }
+            consider(start, .greatestFiniteMagnitude)
         }
-    }
-
-    mutating func reorderJot(_ id: String, down: Bool) {
-        guard let i = cards.firstIndex(where: { $0.id == id }), let owner = cards[i].marginID else { return }
-        let stack = cards.indices.reversed().filter { cards[$0].marginID == owner }
-        guard let offset = stack.firstIndex(of: i), let first = stack.first else { return }
-        let to = offset + (down ? 1 : -1)
-        guard stack.indices.contains(to) else { return }
-        let top = cards[first].y
-        cards.swapAt(i, stack[to])
-        reflowMargin(owner, from: top)
+        return winner
     }
 
     mutating func removeViews(_ ids: Set<String>) {
-        var tops: [String: CGFloat] = [:]
-        for card in cards where ids.contains(card.id) {
-            guard let owner = card.marginID else { continue }
-            tops[owner] = min(tops[owner] ?? card.y, card.y)
-        }
         cards.removeAll { ids.contains($0.id) }
-        for (owner, y) in tops {
-            let first = cards.last(where: { $0.marginID == owner })?.y ?? y
-            reflowMargin(owner, from: min(first, y))
-        }
-    }
-
-    @discardableResult
-    mutating func addPage(path: String = "", beside id: String? = nil) -> String {
-        guard let anchor = cards.first(where: { $0.id == (id ?? activeID) }) else { return add(path: path) }
-        let page = cards.first(where: { $0.id == anchor.marginID }) ?? anchor
-        let position = pagePosition(below: page)
-        let snapshot = DeskSnapshot(id: UUID().uuidString.lowercased(), path: path)
-        cards.append(DeskCard(x: position.x, y: position.y, snapshot: snapshot, jumpSlot: nextSlot()))
-        return snapshot.id
-    }
-
-    private func pagePosition(below page: DeskCard) -> CGPoint {
-        var y = page.frame.maxY + Self.gutter
-        for other in cards.sorted(by: { $0.y < $1.y }) where
-            other.x < page.x + DeskCard.width && other.frame.maxX > page.x &&
-            other.y < y + DeskCard.maximumHeight && other.frame.maxY > y {
-            y = other.frame.maxY + Self.gutter
-        }
-        return CGPoint(x: page.x, y: y)
-    }
-
-    mutating func makePage(_ id: String, at location: CGPoint? = nil) {
-        guard let i = cards.firstIndex(where: { $0.id == id }), let group = cards[i].marginID else { return }
-        let first = cards.last(where: { $0.marginID == group })?.y ?? cards[i].y
-        let owner = cards.first(where: { $0.id == group }) ?? cards[i]
-        let position = location ?? pagePosition(below: owner)
-        cards[i].marginID = nil
-        cards[i].x = position.x
-        cards[i].y = position.y
-        reflowMargin(group, from: first)
     }
 
     mutating func setCover(_ cover: String?, on id: String) {
-        guard let index = cards.firstIndex(where: { $0.id == id && !$0.isJot }) else { return }
-        let before = cards[index].frame
+        guard let index = cards.firstIndex(where: { $0.id == id }) else { return }
         cards[index].cover = cover
-        accommodateChange(at: index, from: before)
     }
 
     mutating func apply(_ snapshot: DeskSnapshot) {
         guard let index = cards.firstIndex(where: { $0.id == snapshot.id }) else { return }
-        let before = cards[index].frame
         cards[index].snapshot = snapshot
-        accommodateChange(at: index, from: before)
-    }
-
-    private mutating func accommodateChange(at index: Int, from before: CGRect) {
-        let after = cards[index].frame
-        guard before.height != after.height else { return }
-        if let owner = cards[index].marginID,
-           let first = cards.last(where: { $0.marginID == owner }) {
-            reflowMargin(owner, from: first.y)
-        } else if after.height > before.height {
-            // Grow a vertical stack without covering an existing page.
-            let column = cards.filter { !$0.isJot && $0.x == before.minX && $0.y >= before.maxY }
-            var bottom = after.maxY
-            for page in column.sorted(by: { $0.y < $1.y }) {
-                guard page.y < bottom + Self.gutter else { break }
-                move(id: page.id, to: CGPoint(x: page.x, y: bottom + Self.gutter))
-                bottom += Self.gutter + page.frame.height
-            }
-        }
     }
 
     mutating func move(id: String, to point: CGPoint) {
         guard point.x.isFinite, point.y.isFinite,
               let index = cards.firstIndex(where: { $0.id == id }) else { return }
-        if cards[index].isJot {
-            makePage(id, at: point)
-            return
-        }
-        let dx = point.x - cards[index].x, dy = point.y - cards[index].y
-        for i in cards.indices where i == index || cards[i].marginID == id {
-            cards[i].x += dx
-            cards[i].y += dy
-        }
+        cards[index].x = point.x
+        cards[index].y = point.y
+    }
+
+    mutating func resize(id: String, width: CGFloat) {
+        guard width.isFinite, let i = cards.firstIndex(where: { $0.id == id }) else { return }
+        let range = DeskCard.widthRange
+        cards[i].noteWidth = min(range.upperBound, max(range.lowerBound, width.rounded()))
     }
 
     /// Direction follows the card headers, which stay put when a note grows.
@@ -339,31 +321,6 @@ struct DeskState: Codable, Equatable, Sendable {
             best = (card.id, rank)
         }
         return best?.id
-    }
-
-    /// Find the closest free slot in the half-plane to the right, reserving vertical
-    /// growing room for one-line notes. Existing positions never change.
-    private func freePosition(toRightOf anchor: DeskCard) -> CGPoint {
-        let preferred = CGPoint(x: anchor.frame.maxX + Self.gutter, y: anchor.y)
-        let width = DeskCard.width + Self.gutter
-        let height = DeskCard.maximumHeight + Self.gutter
-        let obstacles = cards.map { CGRect(x: $0.x, y: $0.y, width: width, height: height) }
-        var best = CGPoint(x: max(preferred.x, obstacles.map(\.maxX).max() ?? preferred.x), y: preferred.y)
-        var bestDistance = hypot(best.x - preferred.x, best.y - preferred.y)
-        let columns = Set([preferred.x] + obstacles.map(\.maxX).filter { $0 >= preferred.x })
-        for column in columns.sorted() {
-            guard column - preferred.x <= bestDistance else { continue }
-            let blocked = obstacles.filter { $0.maxX > column && $0.minX < column + width }
-            let rows = Set([preferred.y] + blocked.flatMap { [$0.maxY, $0.minY - height] })
-            for row in rows.sorted(by: >) {
-                let distance = hypot(column - preferred.x, row - preferred.y)
-                guard distance < bestDistance else { continue }
-                guard !blocked.contains(where: { $0.maxY > row && $0.minY < row + height }) else { continue }
-                best = CGPoint(x: column, y: row)
-                bestDistance = distance
-            }
-        }
-        return best
     }
 }
 
@@ -413,7 +370,7 @@ final class WorkspaceStore: Sendable {
                 snapshot.topline = state.cards[index].snapshot.topline
                 state.apply(snapshot)
             } else if let origin = state.activeID {
-                state.addJot(beside: origin, snapshot: snapshot)
+                state.add(beside: origin, quick: true, snapshot: snapshot)
             } else {
                 state.cards.append(DeskCard(x: 0, y: 0, snapshot: snapshot, jumpSlot: 0))
                 state.activeID = id

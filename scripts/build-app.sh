@@ -56,7 +56,7 @@ swift_flags=(--scratch-path "${VIMNOTES_BUILD_PATH:-$root/.build}" --cache-path 
 swift build "${swift_flags[@]}" --product Vimnotes
 bin_path=$(swift build "${swift_flags[@]}" --show-bin-path)
 
-app="$scratch/Vimnotes Margins.app"
+app="$scratch/Vimnotes.app"
 contents="$app/Contents"
 resources="$contents/Resources"
 mkdir -p "$contents/MacOS" "$resources/Neovim"
@@ -76,14 +76,14 @@ plutil -lint "$contents/Info.plist"
 mkdir -p "$root/dist"
 install_stage=$(mktemp -d "$root/dist/.install.XXXXXX")
 trap 'rm -rf "$scratch" "$install_stage"' EXIT
-ditto --noextattr --norsrc "$app" "$install_stage/Vimnotes Margins.app"
-codesign --verify --deep "$install_stage/Vimnotes Margins.app"
-if [[ -d "$root/dist/Vimnotes Margins.app" ]]; then
-  mv "$root/dist/Vimnotes Margins.app" "$install_stage/previous.app"
+ditto --noextattr --norsrc "$app" "$install_stage/Vimnotes.app"
+codesign --verify --deep "$install_stage/Vimnotes.app"
+if [[ -d "$root/dist/Vimnotes.app" ]]; then
+  mv "$root/dist/Vimnotes.app" "$install_stage/previous.app"
 fi
-if ! mv "$install_stage/Vimnotes Margins.app" "$root/dist/Vimnotes Margins.app"; then
-  if [[ -d "$install_stage/previous.app" ]]; then mv "$install_stage/previous.app" "$root/dist/Vimnotes Margins.app"; fi
+if ! mv "$install_stage/Vimnotes.app" "$root/dist/Vimnotes.app"; then
+  if [[ -d "$install_stage/previous.app" ]]; then mv "$install_stage/previous.app" "$root/dist/Vimnotes.app"; fi
   exit 1
 fi
-codesign --verify --deep "$root/dist/Vimnotes Margins.app"
-echo "$root/dist/Vimnotes Margins.app"
+codesign --verify --deep "$root/dist/Vimnotes.app"
+echo "$root/dist/Vimnotes.app"

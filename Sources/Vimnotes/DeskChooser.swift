@@ -28,7 +28,7 @@ final class DeskChooser: NSWindowController {
         choose.keyEquivalent = "\r"
         choose.controlSize = .large
         choose.bezelColor = DeskInk.actionFill
-        let personal = NSButton(title: "Open Personal Desk", target: self, action: #selector(openPersonalAction))
+        let personal = NSButton(title: "Open Personal Canvas", target: self, action: #selector(openPersonalAction))
         personal.controlSize = .large
         personal.toolTip = "~/Documents/Vimnotes"
         let actions = NSStackView(views: [choose, personal])
